@@ -1,6 +1,7 @@
 """Generate a deliberately limited Airflow MCP interface."""
 
 import json
+import re
 from collections import Counter
 from collections.abc import AsyncIterator
 
@@ -94,17 +95,40 @@ def customize_tool(
     )
 
 
+def download_spec(settings: Settings) -> dict[str, object]:
+    """Download the official OpenAPI spec for the deployed Airflow release."""
+    airflow_url = str(settings.airflow_url).rstrip("/")
+    response = httpx2.get(
+        f"{airflow_url}/api/v2/version",
+        timeout=settings.timeout_seconds,
+        verify=True,
+        trust_env=False,
+    )
+    response.raise_for_status()
+    payload = response.json()
+    version = payload.get("version") if isinstance(payload, dict) else None
+    if not isinstance(version, str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
+        raise ValueError("Airflow version endpoint must return a release version (X.Y.Z)")
+
+    spec_url = (
+        f"https://raw.githubusercontent.com/apache/airflow/{version}/"
+        "airflow-core/src/airflow/api_fastapi/core_api/openapi/v2-rest-api-generated.yaml"
+    )
+    response = httpx2.get(spec_url, timeout=settings.timeout_seconds, verify=True)
+    response.raise_for_status()
+    spec = yaml.safe_load(response.content)
+    if not isinstance(spec, dict):
+        raise ValueError("Invalid Airflow OpenAPI document: expected a mapping")
+    return spec
+
+
 def create_server(
     settings: Settings,
     *,
     transport: httpx2.AsyncBaseTransport | None = None,
 ) -> FastMCP:
     """Build the generated interface, with client lifetime owned by the server."""
-    response = httpx2.get(str(settings.spec_url), timeout=settings.timeout_seconds, verify=True)
-    response.raise_for_status()
-    spec = yaml.safe_load(response.content)
-    if not isinstance(spec, dict):
-        raise ValueError("Invalid Airflow OpenAPI document: expected a mapping")
+    spec = download_spec(settings)
     client = httpx2.AsyncClient(
         base_url=str(settings.airflow_url),
         timeout=settings.timeout_seconds,

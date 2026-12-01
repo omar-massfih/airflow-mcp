@@ -1,7 +1,7 @@
 # airflow-mcp
 
 A Python 3.12 MCP server for the Airflow 3 public API. FastMCP 4.2.6 generates a
-curated set of tools from the official Airflow 3.3.2 OpenAPI specification.
+curated set of tools from the official OpenAPI spec for the deployed Airflow release.
 Tests exercise the generated interface against the 3.3.2 and 3.4.0 specifications.
 
 The server exposes DAGs, DAG runs, tasks, task instances (including mapped tasks),
@@ -27,9 +27,10 @@ separate `/healthz`. Optional settings are `AIRFLOW_MCP_HOST`, `AIRFLOW_MCP_PORT
 and `AIRFLOW_MCP_TIMEOUT_SECONDS` (default 30). Configure the Airflow deployment's
 root URL. See [example configuration](docs/configuration.env.example).
 
-At startup, the server downloads the pinned Airflow 3.3.2 specification by default.
-Set `AIRFLOW_MCP_SPEC_URL` to use a different OpenAPI document and allow outbound
-access to its host. Download, YAML parsing, and schema failures prevent startup.
+At startup, the server queries the deployment's public `GET /api/v2/version`
+endpoint and downloads the official OpenAPI spec for the reported release.
+Allow outbound HTTPS to `raw.githubusercontent.com`. Version discovery and spec
+download or validation errors prevent startup.
 
 Set `AIRFLOW_MCP_OPERATIONS` to a JSON array of exact OpenAPI operation IDs to
 replace the default allowlist. Every configured ID must appear exactly once in
@@ -101,5 +102,5 @@ docker build -t airflow-mcp:local .
 See [validation details](docs/validation.md) for test coverage and live Airflow checks.
 
 Application code is MIT licensed. The downloaded Apache Airflow specifications are
-Apache-2.0 licensed. The server downloads the official Airflow [3.3.2 specification](https://raw.githubusercontent.com/apache/airflow/3.3.2/airflow-core/src/airflow/api_fastapi/core_api/openapi/v2-rest-api-generated.yaml)
-at startup. Compatibility tests also use the official Airflow [3.4.0 specification](https://raw.githubusercontent.com/apache/airflow/3.4.0/airflow-core/src/airflow/api_fastapi/core_api/openapi/v2-rest-api-generated.yaml).
+Apache-2.0 licensed. Compatibility tests use the official Airflow [3.4.0 specification](https://raw.githubusercontent.com/apache/airflow/3.4.0/airflow-core/src/airflow/api_fastapi/core_api/openapi/v2-rest-api-generated.yaml)
+and the official Airflow [3.3.2 specification](https://raw.githubusercontent.com/apache/airflow/3.3.2/airflow-core/src/airflow/api_fastapi/core_api/openapi/v2-rest-api-generated.yaml).

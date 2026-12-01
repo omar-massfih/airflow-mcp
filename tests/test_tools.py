@@ -30,12 +30,15 @@ def official_specs():
 
 @pytest.fixture
 def mock_download(monkeypatch):
-    def install(content=b"", *, status=200, timeout=False):
+    def install(content=b"", *, version="3.3.2", version_status=200, status=200, timeout=False):
         downloads = []
 
         def get(url, **kwargs):
             downloads.append((url, kwargs))
             request = httpx2.Request("GET", url)
+            if request.url.host == "airflow.test":
+                assert request.url.path == "/api/v2/version"
+                return httpx2.Response(version_status, json={"version": version}, request=request)
             if timeout:
                 raise httpx2.ReadTimeout("spec download timed out", request=request)
             return httpx2.Response(status, content=content, request=request)
@@ -50,7 +53,6 @@ def mock_download(monkeypatch):
 def settings():
     return Settings(
         airflow_url="https://airflow.test",
-        spec_url="https://spec.test/openapi.yaml",
         operations=frozenset({"get_version"}),
         timeout_seconds=7,
     )
@@ -58,7 +60,7 @@ def settings():
 
 @pytest.fixture(params=["3.3.2", "3.4.0"])
 def backend(request, official_specs, mock_download, settings):
-    downloads = mock_download(official_specs[request.param])
+    downloads = mock_download(official_specs[request.param], version=request.param)
     calls = []
 
     async def upstream(req):
@@ -122,9 +124,9 @@ def backend(request, official_specs, mock_download, settings):
         async with Client(transport) as client:
             yield client
 
-    assert len(downloads) == 1
+    assert len(downloads) == 2
     yield app, connect, calls
-    assert len(downloads) == 1
+    assert len(downloads) == 2
 
 
 async def test_interface_and_pagination(backend):
@@ -285,23 +287,54 @@ def test_download_per_server_construction(official_specs, mock_download, setting
     downloads = mock_download(official_specs["3.3.2"])
 
     create_server(settings)
-    assert len(downloads) == 1
+    assert len(downloads) == 2
     create_server(settings)
-    assert downloads == [("https://spec.test/openapi.yaml", {"timeout": 7, "verify": True})] * 2
+    assert (
+        downloads
+        == [
+            (
+                "https://airflow.test/api/v2/version",
+                {"timeout": 7, "verify": True, "trust_env": False},
+            ),
+            (
+                "https://raw.githubusercontent.com/apache/airflow/3.3.2/"
+                "airflow-core/src/airflow/api_fastapi/core_api/openapi/v2-rest-api-generated.yaml",
+                {"timeout": 7, "verify": True},
+            ),
+        ]
+        * 2
+    )
 
 
 async def test_openapi_settings_from_environment(official_specs, mock_download, monkeypatch):
-    spec_url = "https://spec.example.com/openapi.yaml"
-    monkeypatch.setenv("AIRFLOW_MCP_SPEC_URL", spec_url)
     monkeypatch.setenv("AIRFLOW_MCP_OPERATIONS", '["get_version"]')
     monkeypatch.setenv("AIRFLOW_MCP_TIMEOUT_SECONDS", "15")
-    downloads = mock_download(official_specs["3.4.0"])
+    downloads = mock_download(official_specs["3.4.0"], version="3.4.0")
 
     server = create_server(Settings(airflow_url="https://airflow.test"))
 
-    assert downloads == [(spec_url, {"timeout": 15, "verify": True})]
+    assert downloads[1] == (
+        "https://raw.githubusercontent.com/apache/airflow/3.4.0/"
+        "airflow-core/src/airflow/api_fastapi/core_api/openapi/v2-rest-api-generated.yaml",
+        {"timeout": 15, "verify": True},
+    )
     async with Client(server) as client:
         assert [tool.name for tool in await client.list_tools()] == ["get_version"]
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "error", "message"),
+    [
+        ({"version_status": 503}, httpx2.HTTPStatusError, "503"),
+        ({"version": None}, ValueError, "must return a release version"),
+        ({"version": "../main"}, ValueError, "must return a release version"),
+    ],
+)
+def test_version_failure_prevents_spec_download(mock_download, settings, kwargs, error, message):
+    requests = mock_download(**kwargs)
+    with pytest.raises(error, match=message):
+        create_server(settings)
+    assert [url for url, _ in requests] == ["https://airflow.test/api/v2/version"]
 
 
 @pytest.mark.parametrize(
@@ -324,7 +357,7 @@ def test_download_failure_prevents_server_construction(
     downloads = mock_download(**response)
     with pytest.raises(error, match=message):
         create_server(settings)
-    assert len(downloads) == 1
+    assert len(downloads) == 2
 
 
 @pytest.mark.parametrize("version", ["3.3.2", "3.4.0"])
@@ -333,7 +366,7 @@ def test_duplicate_operation_prevents_startup(official_specs, mock_download, ver
     spec["paths"]["/api/v2/duplicate-version"] = {
         "get": spec["paths"]["/api/v2/version"]["get"].copy()
     }
-    mock_download(yaml.safe_dump(spec).encode())
+    mock_download(yaml.safe_dump(spec).encode(), version=version)
 
     with pytest.raises(ValueError, match=r"^Duplicate Airflow operations: get_version$"):
         create_server(settings)

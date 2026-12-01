@@ -3,12 +3,12 @@
 The compatibility tests run over Streamable HTTP through the ASGI app using mock
 Airflow responses. The test suite requires HTTPS access to `raw.githubusercontent.com`
 to download the official Airflow 3.3.2 and 3.4.0 specifications once per test
-session. Tests keep both in memory and serve their contents through mocked
-startup downloads.
+session. Tests keep both in memory and mock the startup version lookup and spec
+download.
 They cover:
 
-- One spec download per server construction and zero during tool calls.
-- Startup failure on HTTP errors, timeouts, invalid YAML or schema, and missing operations.
+- One version lookup and one matching spec download per server construction.
+- Startup failure on HTTP errors, timeouts, invalid version responses, invalid schemas, and missing operations.
 - Explicit operation allowlisting and rejection of unsupported tools.
 - Pagination, filters and the 100-item list cap.
 - Mapped task instances and paged logs.
