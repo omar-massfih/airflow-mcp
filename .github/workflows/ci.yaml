@@ -7,7 +7,7 @@ on:
 permissions:
   contents: read
 jobs:
-  python:
+  verify:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -20,45 +20,10 @@ jobs:
       - run: uv run mypy
       - run: uv run pytest -q
       - run: uv build
-      - run: uv build --project extension
-  airflow:
-    runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        version: ['3.3.2', '3.4.0']
-    steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v7
-        with:
-          version: 0.11.13
-      - run: uv sync --locked
-      - run: uv sync --project extension --locked
-      # Pin the matrix version after checking the committed extension environment.
-      - run: uv pip install --python extension/.venv/bin/python apache-airflow==${{ matrix.version }}
-      - run: uv run mypy --python-executable extension/.venv/bin/python extension/src --follow-imports=silent
-      - run: extension/.venv/bin/pytest -c extension/pyproject.toml extension/tests -q
-  kubernetes:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v7
-        with:
-          version: 0.11.13
-      - run: uv sync --locked
-      - uses: helm/kind-action@v1
-        with:
-          version: v0.31.0
-          node_image: kindest/node:v1.35.0
-          cluster_name: airflow-mcp-test
-      - run: |
-          kubectl apply --server-side -f https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.6.3/experimental-install.yaml
-          helm upgrade --install agentgateway-crds oci://cr.agentgateway.dev/charts/agentgateway-crds --namespace agentgateway-system --create-namespace --version v1.7.0
-          helm upgrade --install agentgateway oci://cr.agentgateway.dev/charts/agentgateway --namespace agentgateway-system --version v1.7.0 --wait --timeout 180s
-      - run: docker build -t airflow-mcp:local .
-      - run: uv run python scripts/test_kubernetes.py --kubeconfig "$HOME/.kube/config"
+      - run: docker build -t airflow-mcp:ci .
   publish:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [python, airflow, kubernetes]
+    needs: [verify]
     runs-on: ubuntu-latest
     permissions:
       contents: read

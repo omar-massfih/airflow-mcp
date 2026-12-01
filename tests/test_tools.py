@@ -21,26 +21,23 @@ def backend(request):
 
     async def upstream(req):
         calls.append(req)
-        if req.url.path == "/auth/token":
-            if req.headers["authorization"] == "Bearer invalid":
-                return httpx2.Response(401, json={"detail": "invalid"})
-            user = req.headers["authorization"].split()[-1]
-            barrier = getattr(app.state, "exchange_barrier", None)
-            if barrier is not None:
-                await barrier.wait()
-            return httpx2.Response(
-                201,
-                json={"access_token": f"airflow-{user}"},
-                headers={"Set-Cookie": f"session={user}; Path=/"},
-            )
+        barrier = getattr(app.state, "request_barrier", None)
+        if barrier is not None:
+            await barrier.wait()
+        if req.headers["authorization"] == "Bearer invalid":
+            return httpx2.Response(401, json={"detail": "invalid"})
         if req.url.path == "/api/v2/version":
             return httpx2.Response(200, json={"version": request.param, "git_version": None})
-        if req.method != "GET" or req.headers["authorization"] == "Bearer airflow-denied":
+        if req.method != "GET" or req.headers["authorization"] == "Bearer denied":
             return httpx2.Response(403, json={"detail": "permission denied"})
         if req.url.path.endswith("/logs/1"):
             return httpx2.Response(200, json={"content": [], "continuation_token": None})
         key = "task_instances" if "/taskInstances" in req.url.path else "dags"
-        return httpx2.Response(200, json={key: [], "total_entries": 0})
+        return httpx2.Response(
+            200,
+            json={key: [], "total_entries": 0},
+            headers={"Set-Cookie": "session=upstream; Path=/"},
+        )
 
     server = create_server(
         Settings(airflow_url="https://airflow.test"),
@@ -83,7 +80,7 @@ async def test_interface_and_pagination(backend):
         assert req.url.params["limit"] == "100"
         assert req.url.params["offset"] == "10"
         assert req.url.params.get_list("tags") == ["example"]
-        assert req.headers["authorization"] == "Bearer airflow-alice"
+        assert req.headers["authorization"] == "Bearer alice"
         before = len(calls)
         for name, args in [
             ("get_dags", {"limit": 101}),
@@ -148,7 +145,7 @@ async def test_write_payload_and_permission_denial(backend, name, args, method, 
     async with app.router.lifespan_context(app), connect() as client:
         with pytest.raises(ToolError, match="403"):
             await client.call_tool(name, args)
-        assert len(calls) == 2  # one exchange and one write; no retries
+        assert len(calls) == 1  # one write; no token exchange or retries
         req = calls[-1]
         assert req.method == method and req.url.path.endswith(suffix)
         body = json.loads(req.content)
@@ -183,9 +180,9 @@ async def test_unsafe_clear_rejected_without_network(backend, changes):
         assert not calls
 
 
-async def test_concurrent_users_and_no_fallback(backend):
+async def test_concurrent_caller_tokens_and_no_cookies(backend):
     app, connect, calls = backend
-    app.state.exchange_barrier = asyncio.Barrier(2)
+    app.state.request_barrier = asyncio.Barrier(2)
     async with (
         app.router.lifespan_context(app),
         connect("alice") as alice,
@@ -198,13 +195,13 @@ async def test_concurrent_users_and_no_fallback(backend):
         assert not results[0].is_error
         assert results[1].is_error
         api_auth = [r.headers["authorization"] for r in calls if r.url.path == "/api/v2/dags"]
-        assert sorted(api_auth) == ["Bearer airflow-alice", "Bearer airflow-denied"]
-        assert len([r for r in calls if r.url.path == "/auth/token"]) == 2
-        app.state.exchange_barrier = None
+        assert sorted(api_auth) == ["Bearer alice", "Bearer denied"]
+        assert len(calls) == 2
+        app.state.request_barrier = None
         await alice.call_tool("get_dags", {})
-        assert len([r for r in calls if r.url.path == "/auth/token"]) == 3
+        assert len(calls) == 3
+        assert all(r.url.path != "/auth/token" for r in calls)
         assert all("cookie" not in r.headers for r in calls)
-    # HTTP guard checks missing credentials while health stays public.
 
 
 async def test_missing_and_invalid_credentials(backend):
@@ -216,4 +213,4 @@ async def test_missing_and_invalid_credentials(backend):
         async with connect("invalid") as client:
             with pytest.raises(ToolError, match="401"):
                 await client.call_tool("get_dags", {})
-        assert len(calls) == 1 and calls[0].url.path == "/auth/token"
+        assert len(calls) == 1 and calls[0].url.path == "/api/v2/dags"

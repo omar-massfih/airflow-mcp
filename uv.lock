@@ -29,7 +29,6 @@ dependencies = [
 dev = [
     { name = "build" },
     { name = "mypy" },
-    { name = "pyjwt", extra = ["crypto"] },
     { name = "pytest" },
     { name = "pytest-asyncio" },
     { name = "ruff" },
@@ -48,7 +47,6 @@ requires-dist = [
 dev = [
     { name = "build", specifier = ">=1,<2" },
     { name = "mypy", specifier = ">=2,<3" },
-    { name = "pyjwt", extras = ["crypto"], specifier = ">=2.15,<3" },
     { name = "pytest", specifier = ">=9,<10" },
     { name = "pytest-asyncio", specifier = ">=1,<2" },
     { name = "ruff", specifier = ">=0.17,<1" },

@@ -1,88 +1,44 @@
-# Validation and remaining acceptance
+# Validation
 
-The public FastMCP client tests run over Streamable HTTP through the ASGI app.
-They exercise both bundled OpenAPI versions, exact operation allowlisting,
-pagination/filters and list caps, mapped instances, paged logs, write payloads,
-permission-denial errors, unsafe-clear rejection, missing/invalid credentials,
-and health routing. A barrier forces two users' token exchanges to overlap;
-subsequent calls prove tokens are exchanged again and session cookies are not sent.
+The 28 public-client tests run over Streamable HTTP through the ASGI app, using
+mock Airflow responses and the official Airflow 3.3.2 and 3.4.0 specifications.
+They cover:
 
-The separate extension tests sign RSA identity tokens and serve a local JWKS
-endpoint. Claim/signature rejection includes expired tokens, wrong issuer,
-audience or tenant, absent delegated scope or required role, malformed immutable
-IDs and future `nbf`. The real API test starts an isolated Airflow process and
-SQLite database, provisions only test users, calls FAB's real `/auth/token`, and
-uses the issued tokens against `/api/v2/dags`. It checks Admin access, Public-role
-denial, unknown identity mappings, inactive users and rejection of password fallback.
-These tests do not mock Airflow's auth manager, JWT issuance or API authorization.
+- Explicit operation allowlisting and rejection of unsupported tools.
+- Pagination, filters and the 100-item list cap.
+- Mapped task instances and paged logs.
+- Trigger, pause and clear payloads, without automatic retries.
+- Rejection of clears without a specific run or with unsafe selection flags.
+- Missing bearer credentials, upstream authentication/permission failures and health routing.
+- Concurrent callers with different Airflow tokens and permissions.
+- Direct bearer forwarding, with no token exchange, shared credentials or forwarded cookies.
 
-Run each supported version explicitly:
+A barrier forces requests from two callers to overlap. The mock Airflow API permits
+one and denies the other; the tests assert that each request carries the correct
+caller's token. A subsequent request also checks that an upstream session cookie
+is not reused for authentication.
 
-```sh
-uv sync --project extension --locked
-uv pip install --python extension/.venv/bin/python apache-airflow==3.3.2
-extension/.venv/bin/pytest -c extension/pyproject.toml extension/tests -q
-uv pip install --python extension/.venv/bin/python apache-airflow==3.4.0
-extension/.venv/bin/pytest -c extension/pyproject.toml extension/tests -q
-```
-
-The extension lock currently resolves Airflow 3.4.0; the matrix deliberately pins
-each tested Airflow version after syncing that lock. FAB stays pinned at 3.11.1.
-
-## Local Kubernetes integration
-
-Prerequisites: Docker, kind 0.31.0, kubectl, Helm, uv, and outbound access to
-container/chart registries and Microsoft's public discovery document. Create a
-**dedicated local kind cluster** and use its kubeconfig explicitly:
+Run the checks with Python 3.12 and the committed lockfile:
 
 ```sh
-kind create cluster --name airflow-mcp-test --kubeconfig .tools/kubeconfig
-# Install Gateway API 1.6.3 experimental and agentgateway 1.7.0 using docs/setup.md,
-# passing --kubeconfig .tools/kubeconfig to kubectl and helm.
+uv sync --locked
+uv run ruff check .
+uv run ruff format --check .
+uv run mypy
+uv run pytest -q
+uv build
 docker build -t airflow-mcp:local .
-uv run python scripts/test_kubernetes.py --kubeconfig .tools/kubeconfig
 ```
 
-Create `.tools` before the commands above. The test rejects a kubeconfig whose
-current context is not `kind-airflow-mcp-test`. It installs fixtures only in the
-local `airflow-mcp-integration`, `airflow-mcp-example` and `agentgateway-system`
-namespaces. It restarts only the local test gateway to clear key caches. Use a
-fresh disposable cluster rather than a cluster hosting other work.
+CI runs these checks and builds the server container. Version-tag publication
+requires successful verification.
 
-The script validates all production examples against the installed Kubernetes and
-CRD schemas using server-side dry run. It then adapts the examples to local JWKS
-and Airflow fixtures, preserving the native `Entra` provider. Entra mode derives
-HTTPS discovery URLs, so discovery uses Microsoft's public `common` tenant
-metadata; no app registration, credentials, consent or real user login is involved.
-All signing keys and identity tokens are generated locally. The test covers both
-OAuth discovery paths, gateway-issued metadata URLs, unauthenticated rejection,
-expired-token rejection, `mcp.admin` role enforcement, caller-token passthrough,
-Airflow-token exchange, and an authenticated tool invocation.
+## Live Airflow acceptance
 
-Kind's default CNI does not enforce NetworkPolicy. The policy is schema-validated;
-its enforcement must be confirmed with your deployment CNI and network selectors.
-JWKS TLS is schema-validated in the production example; the local JWKS fixture
-uses HTTP. The Airflow extension is tested separately against real Airflow; the
-Kubernetes test uses a narrow Airflow API stub to verify the gateway boundary.
-
-After testing, remove only your dedicated cluster when finished:
-
-```sh
-kind delete cluster --name airflow-mcp-test
-```
-
-## Interactive acceptance: unverified
-
-MCP Inspector login against a **real Entra tenant has not been performed**. Before
-using this deployment with real users:
-
-1. Configure a real tenant/app registration, exact client callback paths, delegated
-   scope consent and `mcp.admin` assignment as described in the setup guide.
-2. Mount mappings to existing active Airflow users with different permissions.
-3. Connect Inspector using Streamable HTTP to `https://YOUR_HOST/mcp`, complete
-   OAuth/PKCE, list tools, and invoke a read.
-4. Confirm a restricted user cannot perform a disallowed write and that an
-   authorized user's trigger/pause/failed-task-clear operations follow Airflow RBAC.
-5. Confirm discovery URLs and TLS externally, and verify NetworkPolicy enforcement.
-
-Do not mark this interactive check complete based on the local signed-token tests.
+The automated suite validates generated requests and response schemas using mocks.
+Before connecting real users, run the server against your Airflow deployment with
+existing API tokens and verify list/log responses, pagination and permission denials.
+Exercise mutations in a test DAG; start failed-task clearing with `dry_run=true`.
+Check that expired tokens fail and that users with different roles retain their
+existing Airflow permissions. These deployment-specific checks are not represented
+as live integration tests in this server-only change.

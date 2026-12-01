@@ -1,4 +1,4 @@
-"""Require credentials even when callers accidentally bypass the gateway."""
+"""Require a caller bearer token on MCP HTTP requests."""
 
 from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
 from starlette.requests import Request

@@ -95,7 +95,7 @@ def create_server(
 
 
 def main() -> None:
-    """Serve stateless Streamable HTTP; OAuth is owned by agentgateway."""
+    """Serve stateless Streamable HTTP with caller-provided Airflow tokens."""
     import uvicorn
     from starlette.middleware import Middleware
 
