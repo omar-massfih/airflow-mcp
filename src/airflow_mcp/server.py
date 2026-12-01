@@ -1,8 +1,10 @@
 """Generate a deliberately limited Airflow MCP interface."""
 
+from collections import Counter
 from collections.abc import AsyncIterator
 
 import httpx2
+import uvicorn
 import yaml
 from fastmcp import FastMCP
 from fastmcp.server.lifespan import lifespan
@@ -14,12 +16,13 @@ from fastmcp.server.providers.openapi import (
 )
 from fastmcp.utilities.openapi import HTTPRoute
 from mcp.types import ToolAnnotations
+from starlette.middleware import Middleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
 from airflow_mcp.auth import AirflowAuth
 from airflow_mcp.config import Settings
-from airflow_mcp.http import check_airflow_response, validate_airflow_request
+from airflow_mcp.http import RequireBearer, check_airflow_response, validate_airflow_request
 
 # Exact operation IDs; newly added upstream endpoints remain inaccessible.
 OPERATIONS = frozenset(
@@ -60,28 +63,28 @@ def customize_tool(
     component: OpenAPITool | OpenAPIResource | OpenAPIResourceTemplate,
 ) -> None:
     """Advertise Airflow-specific constraints and annotations on generated tools."""
-    if isinstance(component, OpenAPITool):
-        properties = component.parameters["properties"]
-        if "limit" in properties:
-            properties["limit"].update(minimum=1, maximum=100)
-        if route.operation_id == "post_clear_task_instances":
-            component.parameters["required"] = list(
-                dict.fromkeys([*component.parameters["required"], "dag_run_id", "only_failed"])
-            )
-            properties["dag_run_id"] = {"type": "string", "minLength": 1}
-            properties["only_failed"] = {"type": "boolean", "const": True, "default": True}
-            for name in ("include_future", "include_past", "only_running"):
-                properties[name] = {"type": "boolean", "const": False, "default": False}
+    if not isinstance(component, OpenAPITool):
+        return
 
-        read = route.method.upper() == "GET"
-        component.annotations = ToolAnnotations.model_validate(
-            {
-                "readOnlyHint": read,
-                "destructiveHint": not read,
-                "idempotentHint": read or route.operation_id == "patch_dag",
-                "openWorldHint": True,
-            }
+    properties = component.parameters["properties"]
+    if "limit" in properties:
+        properties["limit"].update(minimum=1, maximum=100)
+    if route.operation_id == "post_clear_task_instances":
+        component.parameters["required"] = list(
+            dict.fromkeys([*component.parameters["required"], "dag_run_id", "only_failed"])
         )
+        properties["dag_run_id"] = {"type": "string", "minLength": 1}
+        properties["only_failed"] = {"type": "boolean", "const": True, "default": True}
+        for name in ("include_future", "include_past", "only_running"):
+            properties[name] = {"type": "boolean", "const": False, "default": False}
+
+    read = route.method.upper() == "GET"
+    component.annotations = ToolAnnotations(
+        readOnlyHint=read,
+        destructiveHint=not read,
+        idempotentHint=read or route.operation_id == "patch_dag",
+        openWorldHint=True,
+    )
 
 
 def create_server(
@@ -110,18 +113,14 @@ def create_server(
         async with client:
             yield {}
 
-    mapped: set[str] = set()
-    duplicates: set[str] = set()
+    operation_counts: Counter[str] = Counter()
 
     def map_route(route: HTTPRoute, _: MCPType) -> MCPType:
         operation_id = route.operation_id
-        if operation_id is not None and operation_id in OPERATIONS:
-            if operation_id in mapped:
-                duplicates.add(operation_id)
-                return MCPType.EXCLUDE
-            mapped.add(operation_id)
-            return MCPType.TOOL
-        return MCPType.EXCLUDE
+        if operation_id is None or operation_id not in OPERATIONS:
+            return MCPType.EXCLUDE
+        operation_counts[operation_id] += 1
+        return MCPType.TOOL if operation_counts[operation_id] == 1 else MCPType.EXCLUDE
 
     server = FastMCP.from_openapi(
         openapi_spec=spec,
@@ -136,9 +135,9 @@ def create_server(
         tasks=False,
     )
 
-    if duplicates:
+    if duplicates := [operation for operation, count in operation_counts.items() if count > 1]:
         raise ValueError(f"Duplicate Airflow operations: {', '.join(sorted(duplicates))}")
-    if missing := OPERATIONS - mapped:
+    if missing := OPERATIONS - operation_counts.keys():
         raise ValueError(f"FastMCP could not map Airflow operations: {', '.join(sorted(missing))}")
 
     @server.custom_route("/healthz", methods=["GET"])
@@ -150,11 +149,6 @@ def create_server(
 
 def main() -> None:
     """Serve stateless Streamable HTTP with caller-provided Airflow tokens."""
-    import uvicorn
-    from starlette.middleware import Middleware
-
-    from airflow_mcp.http import RequireBearer
-
     settings = Settings()
     app = create_server(settings).http_app(
         path="/mcp",

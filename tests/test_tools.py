@@ -290,6 +290,18 @@ def test_download_failure_prevents_server_construction(mock_download, response, 
     assert len(downloads) == 1
 
 
+@pytest.mark.parametrize("version", ["3.3.2", "3.4.0"])
+def test_duplicate_operation_prevents_startup(official_specs, mock_download, version):
+    spec = yaml.safe_load(official_specs[version])
+    spec["paths"]["/api/v2/duplicate-version"] = {
+        "get": spec["paths"]["/api/v2/version"]["get"].copy()
+    }
+    mock_download(yaml.safe_dump(spec).encode())
+
+    with pytest.raises(ValueError, match=r"^Duplicate Airflow operations: get_version$"):
+        create_server(Settings(airflow_url="https://airflow.test"))
+
+
 def test_invalid_operation_schema_prevents_startup(official_specs, mock_download):
     spec = yaml.safe_load(official_specs["3.3.2"])
     spec["paths"]["/api/v2/version"]["get"]["responses"] = []
