@@ -1,0 +1,35 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: airflow-mcp
+spec:
+  podSelector:
+    matchLabels:
+      app: airflow-mcp
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: agentgateway-system
+      ports:
+        - protocol: TCP
+          port: 8000
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - {protocol: UDP, port: 53}
+        - {protocol: TCP, port: 53}
+    # Replace this documentation-only range with your Airflow endpoint's CIDR.
+    # For in-cluster Airflow, use namespaceSelector + podSelector instead.
+    - to:
+        - ipBlock:
+            cidr: 192.0.2.0/24
+      ports:
+        - {protocol: TCP, port: 443}
