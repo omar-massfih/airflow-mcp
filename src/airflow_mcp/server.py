@@ -26,39 +26,6 @@ from starlette.responses import JSONResponse, Response
 from airflow_mcp.auth import AirflowAuth
 from airflow_mcp.config import Settings
 
-# Exact operation IDs; newly added upstream endpoints remain inaccessible.
-OPERATIONS = frozenset(
-    {
-        "get_dags",
-        "get_dag",
-        "get_dag_details",
-        "get_dag_runs",
-        "get_dag_run",
-        "get_tasks",
-        "get_task",
-        "get_task_instances",
-        "get_task_instance",
-        "get_mapped_task_instances",
-        "get_mapped_task_instance",
-        "get_log",
-        "get_import_errors",
-        "get_import_error",
-        "get_health",
-        "get_version",
-        "trigger_dag_run",
-        "patch_dag",
-        "post_clear_task_instances",
-    }
-)
-NAMES = {
-    "patch_dag": "set_dag_paused",
-    "post_clear_task_instances": "clear_failed_task_instances",
-}
-SPEC_URL = (
-    "https://raw.githubusercontent.com/apache/airflow/3.3.2/"
-    "airflow-core/src/airflow/api_fastapi/core_api/openapi/v2-rest-api-generated.yaml"
-)
-
 
 class RequireBearer(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next: RequestResponseEndpoint) -> Response:
@@ -133,7 +100,7 @@ def create_server(
     transport: httpx2.AsyncBaseTransport | None = None,
 ) -> FastMCP:
     """Build the generated interface, with client lifetime owned by the server."""
-    response = httpx2.get(SPEC_URL, timeout=settings.timeout_seconds, verify=True)
+    response = httpx2.get(str(settings.spec_url), timeout=settings.timeout_seconds, verify=True)
     response.raise_for_status()
     spec = yaml.safe_load(response.content)
     if not isinstance(spec, dict):
@@ -157,7 +124,7 @@ def create_server(
 
     def map_route(route: HTTPRoute, _: MCPType) -> MCPType:
         operation_id = route.operation_id
-        if operation_id is None or operation_id not in OPERATIONS:
+        if operation_id is None or operation_id not in settings.operations:
             return MCPType.EXCLUDE
         operation_counts[operation_id] += 1
         return MCPType.TOOL if operation_counts[operation_id] == 1 else MCPType.EXCLUDE
@@ -167,7 +134,6 @@ def create_server(
         client=client,
         name="Airflow",
         route_map_fn=map_route,
-        mcp_names=NAMES,
         mcp_component_fn=customize_tool,
         forward_client_headers=False,
         lifespan=client_lifespan,
@@ -177,7 +143,7 @@ def create_server(
 
     if duplicates := [operation for operation, count in operation_counts.items() if count > 1]:
         raise ValueError(f"Duplicate Airflow operations: {', '.join(sorted(duplicates))}")
-    if missing := OPERATIONS - operation_counts.keys():
+    if missing := settings.operations - operation_counts.keys():
         raise ValueError(f"FastMCP could not map Airflow operations: {', '.join(sorted(missing))}")
 
     @server.custom_route("/healthz", methods=["GET"])

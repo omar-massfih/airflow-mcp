@@ -27,10 +27,13 @@ separate `/healthz`. Optional settings are `AIRFLOW_MCP_HOST`, `AIRFLOW_MCP_PORT
 and `AIRFLOW_MCP_TIMEOUT_SECONDS` (default 30). Configure the Airflow deployment's
 root URL. See [example configuration](docs/configuration.env.example).
 
-Allow outbound HTTPS to `raw.githubusercontent.com`. On startup, the server
-downloads the pinned Airflow 3.3.2 specification once using the configured request
-timeout. Download, YAML parsing, and schema failures prevent the listener from
-starting. Running instances use the specification held in memory.
+At startup, the server downloads the pinned Airflow 3.3.2 specification by default.
+Set `AIRFLOW_MCP_SPEC_URL` to use a different OpenAPI document and allow outbound
+access to its host. Download, YAML parsing, and schema failures prevent startup.
+
+Set `AIRFLOW_MCP_OPERATIONS` to a JSON array of exact OpenAPI operation IDs to
+replace the default allowlist. Every configured ID must appear exactly once in
+the spec. FastMCP derives the tool names from those operation IDs.
 
 ## Authenticate and call a tool
 

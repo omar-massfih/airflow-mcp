@@ -11,14 +11,17 @@ from fastmcp.exceptions import ToolError
 from starlette.middleware import Middleware
 
 from airflow_mcp.config import Settings
-from airflow_mcp.server import NAMES, OPERATIONS, SPEC_URL, RequireBearer, create_server
+from airflow_mcp.server import RequireBearer, create_server
 
 
 @pytest.fixture(scope="session")
 def official_specs():
     specs = {}
     for version in ("3.3.2", "3.4.0"):
-        url = SPEC_URL.replace("/3.3.2/", f"/{version}/")
+        url = (
+            f"https://raw.githubusercontent.com/apache/airflow/{version}/"
+            "airflow-core/src/airflow/api_fastapi/core_api/openapi/v2-rest-api-generated.yaml"
+        )
         response = httpx2.get(url, timeout=30)
         response.raise_for_status()
         specs[version] = response.content
@@ -43,8 +46,18 @@ def mock_download(monkeypatch):
     return install
 
 
+@pytest.fixture
+def settings():
+    return Settings(
+        airflow_url="https://airflow.test",
+        spec_url="https://spec.test/openapi.yaml",
+        operations=frozenset({"get_version"}),
+        timeout_seconds=7,
+    )
+
+
 @pytest.fixture(params=["3.3.2", "3.4.0"])
-def backend(request, official_specs, mock_download):
+def backend(request, official_specs, mock_download, settings):
     downloads = mock_download(official_specs[request.param])
     calls = []
 
@@ -69,7 +82,21 @@ def backend(request, official_specs, mock_download):
         )
 
     server = create_server(
-        Settings(airflow_url="https://airflow.test"),
+        settings.model_copy(
+            update={
+                "operations": frozenset(
+                    {
+                        "get_dags",
+                        "get_version",
+                        "get_mapped_task_instances",
+                        "get_log",
+                        "trigger_dag_run",
+                        "patch_dag",
+                        "post_clear_task_instances",
+                    }
+                )
+            }
+        ),
         transport=httpx2.MockTransport(upstream),
     )
     app = server.http_app(
@@ -104,14 +131,10 @@ async def test_interface_and_pagination(backend):
     app, connect, calls = backend
     async with app.router.lifespan_context(app), connect() as client:
         tools = await client.list_tools()
-        assert {t.name for t in tools} == {
-            NAMES.get(operation, operation) for operation in OPERATIONS
-        }
-        assert len(tools) == 19
         schemas = {tool.name: tool.input_schema for tool in tools}
         limit = schemas["get_dags"]["properties"]["limit"]
         assert (limit["minimum"], limit["maximum"]) == (1, 100)
-        clear = schemas["clear_failed_task_instances"]
+        clear = schemas["post_clear_task_instances"]
         assert {"dag_id", "dag_run_id", "only_failed"} <= set(clear["required"])
         assert clear["properties"]["dag_run_id"]["minLength"] == 1
         assert clear["properties"]["only_failed"]["const"] is True
@@ -167,14 +190,14 @@ async def test_mapped_instances_and_logs(backend):
             {"logical_date": None, "conf": {"key": "value"}},
         ),
         (
-            "set_dag_paused",
+            "patch_dag",
             {"dag_id": "example", "is_paused": True},
             "PATCH",
             "/example",
             {"is_paused": True},
         ),
         (
-            "clear_failed_task_instances",
+            "post_clear_task_instances",
             {"dag_id": "example", "dag_run_id": "run-1", "only_failed": True, "dry_run": False},
             "POST",
             "/clearTaskInstances",
@@ -211,7 +234,7 @@ async def test_unsafe_clear_rejected_without_network(backend, changes):
     async with app.router.lifespan_context(app), connect() as client:
         with pytest.raises(ToolError):
             await client.call_tool(
-                "clear_failed_task_instances",
+                "post_clear_task_instances",
                 {
                     "dag_id": "example",
                     "dag_run_id": "run-1",
@@ -258,14 +281,27 @@ async def test_missing_and_invalid_credentials(backend):
         assert len(calls) == 1 and calls[0].url.path == "/api/v2/dags"
 
 
-def test_download_per_server_construction(official_specs, mock_download):
+def test_download_per_server_construction(official_specs, mock_download, settings):
     downloads = mock_download(official_specs["3.3.2"])
-    settings = Settings(airflow_url="https://airflow.test", timeout_seconds=7)
 
     create_server(settings)
     assert len(downloads) == 1
     create_server(settings)
-    assert downloads == [(SPEC_URL, {"timeout": 7, "verify": True})] * 2
+    assert downloads == [("https://spec.test/openapi.yaml", {"timeout": 7, "verify": True})] * 2
+
+
+async def test_openapi_settings_from_environment(official_specs, mock_download, monkeypatch):
+    spec_url = "https://spec.example.com/openapi.yaml"
+    monkeypatch.setenv("AIRFLOW_MCP_SPEC_URL", spec_url)
+    monkeypatch.setenv("AIRFLOW_MCP_OPERATIONS", '["get_version"]')
+    monkeypatch.setenv("AIRFLOW_MCP_TIMEOUT_SECONDS", "15")
+    downloads = mock_download(official_specs["3.4.0"])
+
+    server = create_server(Settings(airflow_url="https://airflow.test"))
+
+    assert downloads == [(spec_url, {"timeout": 15, "verify": True})]
+    async with Client(server) as client:
+        assert [tool.name for tool in await client.list_tools()] == ["get_version"]
 
 
 @pytest.mark.parametrize(
@@ -282,15 +318,17 @@ def test_download_per_server_construction(official_specs, mock_download):
         ),
     ],
 )
-def test_download_failure_prevents_server_construction(mock_download, response, error, message):
+def test_download_failure_prevents_server_construction(
+    mock_download, response, error, message, settings
+):
     downloads = mock_download(**response)
     with pytest.raises(error, match=message):
-        create_server(Settings(airflow_url="https://airflow.test"))
+        create_server(settings)
     assert len(downloads) == 1
 
 
 @pytest.mark.parametrize("version", ["3.3.2", "3.4.0"])
-def test_duplicate_operation_prevents_startup(official_specs, mock_download, version):
+def test_duplicate_operation_prevents_startup(official_specs, mock_download, version, settings):
     spec = yaml.safe_load(official_specs[version])
     spec["paths"]["/api/v2/duplicate-version"] = {
         "get": spec["paths"]["/api/v2/version"]["get"].copy()
@@ -298,13 +336,13 @@ def test_duplicate_operation_prevents_startup(official_specs, mock_download, ver
     mock_download(yaml.safe_dump(spec).encode())
 
     with pytest.raises(ValueError, match=r"^Duplicate Airflow operations: get_version$"):
-        create_server(Settings(airflow_url="https://airflow.test"))
+        create_server(settings)
 
 
-def test_invalid_operation_schema_prevents_startup(official_specs, mock_download):
+def test_invalid_operation_schema_prevents_startup(official_specs, mock_download, settings):
     spec = yaml.safe_load(official_specs["3.3.2"])
     spec["paths"]["/api/v2/version"]["get"]["responses"] = []
     mock_download(yaml.safe_dump(spec).encode())
 
     with pytest.raises(ValueError, match="Invalid OpenAPI schema"):
-        create_server(Settings(airflow_url="https://airflow.test"))
+        create_server(settings)
