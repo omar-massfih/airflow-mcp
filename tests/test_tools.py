@@ -11,8 +11,7 @@ from fastmcp.exceptions import ToolError
 from starlette.middleware import Middleware
 
 from airflow_mcp.config import Settings
-from airflow_mcp.http import RequireBearer
-from airflow_mcp.server import NAMES, OPERATIONS, SPEC_URL, create_server
+from airflow_mcp.server import NAMES, OPERATIONS, SPEC_URL, RequireBearer, create_server
 
 
 @pytest.fixture(scope="session")
