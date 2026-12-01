@@ -219,9 +219,7 @@ def main():
     try:
         # Auth rejection may close HTTP/1.1 before draining its request body.
         # Independent probes must not race reuse of that rejected connection.
-        with httpx2.Client(
-            timeout=10, limits=httpx2.Limits(max_keepalive_connections=0)
-        ) as client:
+        with httpx2.Client(timeout=10, limits=httpx2.Limits(max_keepalive_connections=0)) as client:
             deadline = time.monotonic() + 90
             while time.monotonic() < deadline:
                 try:
