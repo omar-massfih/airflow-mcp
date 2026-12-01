@@ -1,6 +1,8 @@
 """Configuration for one Airflow deployment."""
 
-from pydantic import AnyHttpUrl, Field
+from typing import Annotated
+
+from pydantic import AnyHttpUrl, Field, UrlConstraints
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Default allowlist of exact OpenAPI operation IDs.
@@ -32,7 +34,7 @@ DEFAULT_OPERATIONS = frozenset(
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="AIRFLOW_MCP_", extra="forbid")
 
-    airflow_url: AnyHttpUrl
+    airflow_url: Annotated[AnyHttpUrl, UrlConstraints(allowed_schemes=["https"])]
     operations: frozenset[str] = DEFAULT_OPERATIONS
     timeout_seconds: float = Field(default=30, gt=0, le=300)
     host: str = "0.0.0.0"

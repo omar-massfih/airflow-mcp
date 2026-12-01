@@ -8,6 +8,7 @@ import yaml
 from fastmcp import Client
 from fastmcp.client.transports import StreamableHttpTransport
 from fastmcp.exceptions import ToolError
+from pydantic import ValidationError
 from starlette.middleware import Middleware
 
 from airflow_mcp.config import Settings
@@ -47,6 +48,12 @@ def mock_download(monkeypatch):
         return downloads
 
     return install
+
+
+def test_airflow_url_requires_https(monkeypatch):
+    monkeypatch.setenv("AIRFLOW_MCP_AIRFLOW_URL", "http://airflow.test")
+    with pytest.raises(ValidationError, match="URL scheme should be 'https'"):
+        Settings()
 
 
 @pytest.fixture

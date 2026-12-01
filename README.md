@@ -25,7 +25,7 @@ uv run airflow-mcp
 The server listens on port 8000, with stateless Streamable HTTP at `/mcp` and a
 separate `/healthz`. Optional settings are `AIRFLOW_MCP_HOST`, `AIRFLOW_MCP_PORT`
 and `AIRFLOW_MCP_TIMEOUT_SECONDS` (default 30). Configure the Airflow deployment's
-root URL. See [example configuration](docs/configuration.env.example).
+HTTPS root URL. See [example configuration](docs/configuration.env.example).
 
 At startup, the server queries the deployment's public `GET /api/v2/version`
 endpoint and downloads the official OpenAPI spec for the reported release.
