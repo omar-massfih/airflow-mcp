@@ -12,8 +12,7 @@ from starlette.middleware import Middleware
 
 from airflow_mcp.config import Settings
 from airflow_mcp.http import RequireBearer
-from airflow_mcp.openapi import NAMES, OPERATIONS, SPEC_URL
-from airflow_mcp.server import create_server
+from airflow_mcp.server import NAMES, OPERATIONS, SPEC_URL, create_server
 
 
 @pytest.fixture(scope="session")
@@ -110,6 +109,15 @@ async def test_interface_and_pagination(backend):
             NAMES.get(operation, operation) for operation in OPERATIONS
         }
         assert len(tools) == 19
+        schemas = {tool.name: tool.input_schema for tool in tools}
+        limit = schemas["get_dags"]["properties"]["limit"]
+        assert (limit["minimum"], limit["maximum"]) == (1, 100)
+        clear = schemas["clear_failed_task_instances"]
+        assert {"dag_id", "dag_run_id", "only_failed"} <= set(clear["required"])
+        assert clear["properties"]["dag_run_id"]["minLength"] == 1
+        assert clear["properties"]["only_failed"]["const"] is True
+        for flag in ("include_future", "include_past", "only_running"):
+            assert clear["properties"][flag]["const"] is False
         await client.call_tool("get_dags", {"limit": 100, "offset": 10, "tags": ["example"]})
         req = calls[-1]
         assert req.url.params["limit"] == "100"
@@ -258,7 +266,7 @@ def test_download_per_server_construction(official_specs, mock_download):
     create_server(settings)
     assert len(downloads) == 1
     create_server(settings)
-    assert downloads == [(SPEC_URL, {"timeout": 7, "verify": True, "follow_redirects": False})] * 2
+    assert downloads == [(SPEC_URL, {"timeout": 7, "verify": True})] * 2
 
 
 @pytest.mark.parametrize(
@@ -267,8 +275,12 @@ def test_download_per_server_construction(official_specs, mock_download):
         ({"status": 503}, httpx2.HTTPStatusError, "503"),
         ({"timeout": True}, httpx2.ReadTimeout, "timed out"),
         ({"content": b"paths: ["}, yaml.YAMLError, "while parsing"),
-        ({"content": b"paths: []"}, ValueError, "expected a paths mapping"),
-        ({"content": b"paths: {}"}, ValueError, "Missing Airflow operations"),
+        ({"content": b"[]"}, ValueError, "expected a mapping"),
+        (
+            {"content": b"openapi: 3.1.0\ninfo: {title: Test, version: '2'}\npaths: {}"},
+            ValueError,
+            "could not map Airflow operations",
+        ),
     ],
 )
 def test_download_failure_prevents_server_construction(mock_download, response, error, message):
