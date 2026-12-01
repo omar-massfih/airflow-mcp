@@ -1,6 +1,5 @@
 """Generate a deliberately limited Airflow MCP interface."""
 
-import re
 from collections.abc import AsyncIterator
 
 import httpx2
@@ -11,7 +10,6 @@ from fastmcp.server.providers.openapi import (
     OpenAPIResource,
     OpenAPIResourceTemplate,
     OpenAPITool,
-    RouteMap,
 )
 from fastmcp.utilities.openapi import HTTPRoute
 from mcp.types import ToolAnnotations
@@ -20,7 +18,8 @@ from starlette.responses import JSONResponse
 
 from airflow_mcp.auth import AirflowAuth
 from airflow_mcp.config import Settings
-from airflow_mcp.openapi import NAMES, READS, WRITES, load_spec
+from airflow_mcp.http import check_airflow_response, validate_airflow_request
+from airflow_mcp.openapi import NAMES, OPERATIONS, load_spec
 
 
 def annotate(
@@ -44,13 +43,14 @@ def create_server(
     settings: Settings,
     *,
     transport: httpx2.AsyncBaseTransport | None = None,
-    spec_version: str = "3.3.2",
 ) -> FastMCP:
     """Build the generated interface, with client lifetime owned by the server."""
+    spec = load_spec(settings.timeout_seconds)
     client = httpx2.AsyncClient(
         base_url=str(settings.airflow_url),
         timeout=settings.timeout_seconds,
         auth=AirflowAuth(),
+        event_hooks={"request": [validate_airflow_request], "response": [check_airflow_response]},
         transport=transport,
         follow_redirects=False,
         trust_env=False,
@@ -61,24 +61,20 @@ def create_server(
         async with client:
             yield {}
 
-    spec = load_spec(spec_version)
-    maps = []
-    for path, operations in spec["paths"].items():
-        for method, operation in operations.items():
-            if operation.get("operationId") in READS | WRITES:
-                maps.append(
-                    RouteMap(
-                        methods=[method.upper()],
-                        pattern=f"^{re.escape(path)}$",
-                        mcp_type=MCPType.TOOL,
-                    )
-                )
-    maps.append(RouteMap(mcp_type=MCPType.EXCLUDE))
+    mapped: set[str] = set()
+
+    def map_route(route: HTTPRoute, _: MCPType) -> MCPType:
+        operation_id = route.operation_id
+        if operation_id is not None and operation_id in OPERATIONS:
+            mapped.add(operation_id)
+            return MCPType.TOOL
+        return MCPType.EXCLUDE
+
     server = FastMCP.from_openapi(
         openapi_spec=spec,
         client=client,
         name="Airflow",
-        route_maps=maps,
+        route_map_fn=map_route,
         mcp_names=NAMES,
         mcp_component_fn=annotate,
         forward_client_headers=False,
@@ -86,6 +82,9 @@ def create_server(
         strict_input_validation=True,
         tasks=False,
     )
+
+    if missing := OPERATIONS - mapped:
+        raise ValueError(f"FastMCP could not map Airflow operations: {', '.join(sorted(missing))}")
 
     @server.custom_route("/healthz", methods=["GET"])
     async def health(request: Request) -> JSONResponse:

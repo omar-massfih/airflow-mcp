@@ -1,7 +1,7 @@
 # airflow-mcp
 
 A Python 3.12 MCP server for the Airflow 3 public API. FastMCP 4.2.6 generates a
-curated set of tools from the bundled official Airflow 3.3.2 OpenAPI specification.
+curated set of tools from the official Airflow 3.3.2 OpenAPI specification.
 Tests exercise the generated interface against the 3.3.2 and 3.4.0 specifications.
 
 The server exposes DAGs, DAG runs, tasks, task instances (including mapped tasks),
@@ -26,6 +26,11 @@ The server listens on port 8000, with stateless Streamable HTTP at `/mcp` and a
 separate `/healthz`. Optional settings are `AIRFLOW_MCP_HOST`, `AIRFLOW_MCP_PORT`
 and `AIRFLOW_MCP_TIMEOUT_SECONDS` (default 30). Configure the Airflow deployment's
 root URL. See [example configuration](docs/configuration.env.example).
+
+Allow outbound HTTPS to `raw.githubusercontent.com`. On startup, the server
+downloads the pinned Airflow 3.3.2 specification once using the configured request
+timeout. Download, YAML parsing, and schema failures prevent the listener from
+starting. Running instances use the specification held in memory.
 
 ## Authenticate and call a tool
 
@@ -92,5 +97,5 @@ docker build -t airflow-mcp:local .
 
 See [validation details](docs/validation.md) for test coverage and live Airflow checks.
 
-Application code is MIT licensed. Bundled Apache Airflow specifications retain
-Apache-2.0 licensing and include [provenance and attribution](src/airflow_mcp/spec/PROVENANCE.md).
+Application code is MIT licensed. The downloaded Apache Airflow specifications are
+Apache-2.0 licensed. See [upstream sources and attribution](src/airflow_mcp/spec/PROVENANCE.md).

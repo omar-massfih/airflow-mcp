@@ -1,8 +1,8 @@
-"""Curate the bundled official API without exposing administrative operations."""
+"""Curate the official API without exposing administrative operations."""
 
-from importlib.resources import files
 from typing import Any
 
+import httpx2
 import yaml
 
 # Exact operation IDs; newly added upstream endpoints remain inaccessible.
@@ -27,24 +27,46 @@ READS = frozenset(
     }
 )
 WRITES = frozenset({"trigger_dag_run", "patch_dag", "post_clear_task_instances"})
-NAMES = {op: op for op in READS | WRITES}
-NAMES.update(patch_dag="set_dag_paused", post_clear_task_instances="clear_failed_task_instances")
+OPERATIONS = READS | WRITES
+NAMES = {
+    "patch_dag": "set_dag_paused",
+    "post_clear_task_instances": "clear_failed_task_instances",
+}
+SPEC_URL = (
+    "https://raw.githubusercontent.com/apache/airflow/3.3.2/"
+    "airflow-core/src/airflow/api_fastapi/core_api/openapi/v2-rest-api-generated.yaml"
+)
 
 
-def load_spec(version: str = "3.3.2") -> dict[str, Any]:
-    """Apply safety constraints to a fresh copy of the official specification."""
-    if version not in {"3.3.2", "3.4.0"}:
-        raise ValueError("Unsupported Airflow version")
-    spec: dict[str, Any] = yaml.safe_load(
-        files("airflow_mcp").joinpath(f"spec/airflow-{version}.yaml").read_text()
-    )
+def load_spec(timeout: float) -> dict[str, Any]:
+    """Download the pinned OpenAPI spec and apply tool input constraints."""
+    response = httpx2.get(SPEC_URL, timeout=timeout, verify=True, follow_redirects=False)
+    response.raise_for_status()
+    spec = yaml.safe_load(response.content)
+    if not isinstance(spec, dict) or not isinstance(spec.get("paths"), dict):
+        raise ValueError("Invalid Airflow OpenAPI document: expected a paths mapping")
+
+    found: set[str] = set()
     for path in spec["paths"].values():
-        for operation in path.values():
-            if not isinstance(operation, dict):
+        if not isinstance(path, dict):
+            raise ValueError("Invalid Airflow OpenAPI path item")
+        for method, operation in path.items():
+            if method not in {"get", "put", "post", "delete", "options", "head", "patch", "trace"}:
                 continue
+            if not isinstance(operation, dict):
+                raise ValueError("Invalid Airflow OpenAPI operation")
+            operation_id = operation.get("operationId")
+            if not isinstance(operation_id, str) or operation_id not in OPERATIONS:
+                continue
+            if operation_id in found:
+                raise ValueError(f"Duplicate Airflow operation: {operation_id}")
+            found.add(operation_id)
             for parameter in operation.get("parameters", []):
                 if parameter.get("name") == "limit":
                     parameter["schema"].update(minimum=1, maximum=100)
+
+    if missing := OPERATIONS - found:
+        raise ValueError(f"Missing Airflow operations: {', '.join(sorted(missing))}")
     clear = spec["components"]["schemas"]["ClearTaskInstancesBody"]
     clear["required"] = ["dag_run_id", "only_failed"]
     clear["properties"]["dag_run_id"] = {"type": "string", "minLength": 1}

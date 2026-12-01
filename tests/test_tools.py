@@ -4,6 +4,7 @@ from contextlib import asynccontextmanager
 
 import httpx2
 import pytest
+import yaml
 from fastmcp import Client
 from fastmcp.client.transports import StreamableHttpTransport
 from fastmcp.exceptions import ToolError
@@ -11,12 +12,42 @@ from starlette.middleware import Middleware
 
 from airflow_mcp.config import Settings
 from airflow_mcp.http import RequireBearer
-from airflow_mcp.openapi import NAMES
+from airflow_mcp.openapi import NAMES, OPERATIONS, SPEC_URL
 from airflow_mcp.server import create_server
 
 
+@pytest.fixture(scope="session")
+def official_specs():
+    specs = {}
+    for version in ("3.3.2", "3.4.0"):
+        url = SPEC_URL.replace("/3.3.2/", f"/{version}/")
+        response = httpx2.get(url, timeout=30)
+        response.raise_for_status()
+        specs[version] = response.content
+    return specs
+
+
+@pytest.fixture
+def mock_download(monkeypatch):
+    def install(content=b"", *, status=200, timeout=False):
+        downloads = []
+
+        def get(url, **kwargs):
+            downloads.append((url, kwargs))
+            request = httpx2.Request("GET", url)
+            if timeout:
+                raise httpx2.ReadTimeout("spec download timed out", request=request)
+            return httpx2.Response(status, content=content, request=request)
+
+        monkeypatch.setattr(httpx2, "get", get)
+        return downloads
+
+    return install
+
+
 @pytest.fixture(params=["3.3.2", "3.4.0"])
-def backend(request):
+def backend(request, official_specs, mock_download):
+    downloads = mock_download(official_specs[request.param])
     calls = []
 
     async def upstream(req):
@@ -41,7 +72,6 @@ def backend(request):
 
     server = create_server(
         Settings(airflow_url="https://airflow.test"),
-        spec_version=request.param,
         transport=httpx2.MockTransport(upstream),
     )
     app = server.http_app(
@@ -67,14 +97,19 @@ def backend(request):
         async with Client(transport) as client:
             yield client
 
-    return app, connect, calls
+    assert len(downloads) == 1
+    yield app, connect, calls
+    assert len(downloads) == 1
 
 
 async def test_interface_and_pagination(backend):
     app, connect, calls = backend
     async with app.router.lifespan_context(app), connect() as client:
         tools = await client.list_tools()
-        assert {t.name for t in tools} == set(NAMES.values())
+        assert {t.name for t in tools} == {
+            NAMES.get(operation, operation) for operation in OPERATIONS
+        }
+        assert len(tools) == 19
         await client.call_tool("get_dags", {"limit": 100, "offset": 10, "tags": ["example"]})
         req = calls[-1]
         assert req.url.params["limit"] == "100"
@@ -214,3 +249,39 @@ async def test_missing_and_invalid_credentials(backend):
             with pytest.raises(ToolError, match="401"):
                 await client.call_tool("get_dags", {})
         assert len(calls) == 1 and calls[0].url.path == "/api/v2/dags"
+
+
+def test_download_per_server_construction(official_specs, mock_download):
+    downloads = mock_download(official_specs["3.3.2"])
+    settings = Settings(airflow_url="https://airflow.test", timeout_seconds=7)
+
+    create_server(settings)
+    assert len(downloads) == 1
+    create_server(settings)
+    assert downloads == [(SPEC_URL, {"timeout": 7, "verify": True, "follow_redirects": False})] * 2
+
+
+@pytest.mark.parametrize(
+    ("response", "error", "message"),
+    [
+        ({"status": 503}, httpx2.HTTPStatusError, "503"),
+        ({"timeout": True}, httpx2.ReadTimeout, "timed out"),
+        ({"content": b"paths: ["}, yaml.YAMLError, "while parsing"),
+        ({"content": b"paths: []"}, ValueError, "expected a paths mapping"),
+        ({"content": b"paths: {}"}, ValueError, "Missing Airflow operations"),
+    ],
+)
+def test_download_failure_prevents_server_construction(mock_download, response, error, message):
+    downloads = mock_download(**response)
+    with pytest.raises(error, match=message):
+        create_server(Settings(airflow_url="https://airflow.test"))
+    assert len(downloads) == 1
+
+
+def test_invalid_operation_schema_prevents_startup(official_specs, mock_download):
+    spec = yaml.safe_load(official_specs["3.3.2"])
+    spec["paths"]["/api/v2/version"]["get"]["responses"] = []
+    mock_download(yaml.safe_dump(spec).encode())
+
+    with pytest.raises(ValueError, match="Invalid OpenAPI schema"):
+        create_server(Settings(airflow_url="https://airflow.test"))
