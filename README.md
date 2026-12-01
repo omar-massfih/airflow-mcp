@@ -98,4 +98,5 @@ docker build -t airflow-mcp:local .
 See [validation details](docs/validation.md) for test coverage and live Airflow checks.
 
 Application code is MIT licensed. The downloaded Apache Airflow specifications are
-Apache-2.0 licensed. See [upstream sources and attribution](src/airflow_mcp/spec/PROVENANCE.md).
+Apache-2.0 licensed. The server downloads the official Airflow [3.3.2 specification](https://raw.githubusercontent.com/apache/airflow/3.3.2/airflow-core/src/airflow/api_fastapi/core_api/openapi/v2-rest-api-generated.yaml)
+at startup. Compatibility tests also use the official Airflow [3.4.0 specification](https://raw.githubusercontent.com/apache/airflow/3.4.0/airflow-core/src/airflow/api_fastapi/core_api/openapi/v2-rest-api-generated.yaml).
