@@ -5,7 +5,7 @@ from typing import Annotated
 from pydantic import AnyHttpUrl, Field, UrlConstraints
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-# Default allowlist of exact OpenAPI operation IDs.
+# Default allowlist of read-only OpenAPI operation IDs.
 DEFAULT_OPERATIONS = frozenset(
     {
         "get_dags",
@@ -24,9 +24,6 @@ DEFAULT_OPERATIONS = frozenset(
         "get_import_error",
         "get_health",
         "get_version",
-        "trigger_dag_run",
-        "patch_dag",
-        "post_clear_task_instances",
     }
 )
 

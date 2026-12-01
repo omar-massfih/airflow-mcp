@@ -4,13 +4,15 @@ A Python 3.12 MCP server for the Airflow 3 public API. FastMCP 4.2.6 generates a
 curated set of tools from the official OpenAPI spec for the deployed Airflow release.
 Tests exercise the generated interface against the 3.3.2 and 3.4.0 specifications.
 
-The server exposes DAGs, DAG runs, tasks, task instances (including mapped tasks),
-logs, import errors, health and version. Writes are limited to triggering a run,
-changing `is_paused`, and clearing failed task instances in one specified run.
-Clear defaults to a dry run; set `dry_run=false` to perform it. `only_failed=true`
-is required, and past/future runs and running tasks cannot be included. List limits
-are 1–100; pagination and upstream filters remain available. Variables, connections,
-configuration, deletion and administration are excluded.
+The default tools are read-only and cover DAGs, DAG runs, tasks, task instances
+(including mapped tasks), logs, import errors, health, and version. List limits
+are 1–100, with pagination and upstream filters available.
+
+Deployments can opt into writes by adding their operation IDs to
+`AIRFLOW_MCP_OPERATIONS`, for example `trigger_dag_run`, `patch_dag`, or
+`post_clear_task_instances`. Clearing defaults to a dry run. Set `dry_run=false`
+to perform it. A specific run and `only_failed=true` are required, and past or
+future runs and running tasks cannot be included.
 
 ## Run
 

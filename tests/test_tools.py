@@ -12,7 +12,7 @@ from pydantic import ValidationError
 from starlette.middleware import Middleware
 
 from airflow_mcp.config import Settings
-from airflow_mcp.server import RequireBearer, create_server
+from airflow_mcp.server import RequireBearer, create_server, validate_airflow_request
 
 
 @pytest.fixture(scope="session")
@@ -31,7 +31,15 @@ def official_specs():
 
 @pytest.fixture
 def mock_download(monkeypatch):
-    def install(content=b"", *, version="3.3.2", version_status=200, status=200, timeout=False):
+    def install(
+        content=b"",
+        *,
+        version="3.3.2",
+        version_content=None,
+        version_status=200,
+        status=200,
+        timeout=False,
+    ):
         downloads = []
 
         def get(url, **kwargs):
@@ -39,6 +47,8 @@ def mock_download(monkeypatch):
             request = httpx2.Request("GET", url)
             if request.url.host == "airflow.test":
                 assert request.url.path == "/api/v2/version"
+                if version_content is not None:
+                    return httpx2.Response(version_status, content=version_content, request=request)
                 return httpx2.Response(version_status, json={"version": version}, request=request)
             if timeout:
                 raise httpx2.ReadTimeout("spec download timed out", request=request)
@@ -165,6 +175,13 @@ async def test_interface_and_pagination(backend):
             with pytest.raises(ToolError):
                 await client.call_tool(name, args)
         assert len(calls) == before
+
+
+async def test_non_integer_limit_raises_tool_error():
+    request = httpx2.Request("GET", "https://airflow.test/api/v2/dags", params={"limit": "bad"})
+
+    with pytest.raises(ToolError, match="List limit must be an integer between 1 and 100"):
+        await validate_airflow_request(request)
 
 
 async def test_mapped_instances_and_logs(backend):
@@ -313,6 +330,19 @@ def test_download_per_server_construction(official_specs, mock_download, setting
     )
 
 
+@pytest.mark.parametrize("version", ["3.3.2", "3.4.0"])
+async def test_default_tools_are_read_only(official_specs, mock_download, monkeypatch, version):
+    monkeypatch.delenv("AIRFLOW_MCP_OPERATIONS", raising=False)
+    mock_download(official_specs[version], version=version)
+    server = create_server(Settings(airflow_url="https://airflow.test"))
+
+    async with Client(server) as client:
+        tools = await client.list_tools()
+
+    assert tools
+    assert all(tool.annotations and tool.annotations.read_only_hint is True for tool in tools)
+
+
 async def test_openapi_settings_from_environment(official_specs, mock_download, monkeypatch):
     monkeypatch.setenv("AIRFLOW_MCP_OPERATIONS", '["get_version"]')
     monkeypatch.setenv("AIRFLOW_MCP_TIMEOUT_SECONDS", "15")
@@ -333,6 +363,11 @@ async def test_openapi_settings_from_environment(official_specs, mock_download, 
     ("kwargs", "error", "message"),
     [
         ({"version_status": 503}, httpx2.HTTPStatusError, "503"),
+        (
+            {"version_content": b"<html>Bad gateway</html>"},
+            ValueError,
+            "/api/v2/version.*invalid JSON",
+        ),
         ({"version": None}, ValueError, "must return a release version"),
         ({"version": "../main"}, ValueError, "must return a release version"),
     ],

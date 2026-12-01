@@ -44,8 +44,13 @@ class RequireBearer(BaseHTTPMiddleware):
 async def validate_airflow_request(request: httpx2.Request) -> None:
     """Enforce list and clear limits before sending a request to Airflow."""
     limit = request.url.params.get("limit")
-    if limit is not None and not 1 <= int(limit) <= 100:
-        raise ToolError("List limit must be between 1 and 100")
+    if limit is not None:
+        try:
+            page_size = int(limit)
+        except ValueError as exc:
+            raise ToolError("List limit must be an integer between 1 and 100") from exc
+        if not 1 <= page_size <= 100:
+            raise ToolError("List limit must be an integer between 1 and 100")
     if request.url.path.endswith("/clearTaskInstances"):
         body = json.loads(request.content)
         run = body.get("dag_run_id")
@@ -105,7 +110,10 @@ def download_spec(settings: Settings) -> dict[str, object]:
         trust_env=False,
     )
     response.raise_for_status()
-    payload = response.json()
+    try:
+        payload = response.json()
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+        raise ValueError("Airflow /api/v2/version returned invalid JSON") from exc
     version = payload.get("version") if isinstance(payload, dict) else None
     if not isinstance(version, str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
         raise ValueError("Airflow version endpoint must return a release version (X.Y.Z)")
