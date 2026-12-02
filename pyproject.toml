@@ -12,7 +12,7 @@ description = "Curated MCP tools for the Airflow 3 public API"
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
 license = "MIT"
-dependencies = ["fastmcp==4.2.6", "httpx2>=2.17,<3", "pydantic-settings>=2.16,<3", "pyyaml>=6,<7"]
+dependencies = ["fastmcp[azure]==4.2.6", "httpx2>=2.17,<3", "pydantic-settings>=2.16,<3", "pyyaml>=6,<7"]
 
 [project.scripts]
 airflow-mcp = "airflow_mcp.server:main"

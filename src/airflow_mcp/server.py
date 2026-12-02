@@ -2,6 +2,7 @@
 
 import json
 import re
+import ssl
 from collections import Counter
 from collections.abc import AsyncIterator
 
@@ -24,7 +25,7 @@ from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoin
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
-from airflow_mcp.auth import AirflowAuth
+from airflow_mcp.auth import AirflowAuth, DelegatedAirflowAuth, entra_proxy
 from airflow_mcp.config import Settings
 
 
@@ -100,13 +101,21 @@ def customize_tool(
     )
 
 
+def airflow_tls(settings: Settings) -> ssl.SSLContext | bool:
+    if settings.airflow_ca_file is None:
+        return True
+    context = ssl.create_default_context()
+    context.load_verify_locations(cafile=str(settings.airflow_ca_file))
+    return context
+
+
 def download_spec(settings: Settings) -> dict[str, object]:
     """Download the official OpenAPI spec for the deployed Airflow release."""
     airflow_url = str(settings.airflow_url).rstrip("/")
     response = httpx2.get(
         f"{airflow_url}/api/v2/version",
         timeout=settings.timeout_seconds,
-        verify=True,
+        verify=airflow_tls(settings),
         trust_env=False,
     )
     response.raise_for_status()
@@ -137,10 +146,13 @@ def create_server(
 ) -> FastMCP:
     """Build the generated interface, with client lifetime owned by the server."""
     spec = download_spec(settings)
+    verify = airflow_tls(settings)
+    proxy = entra_proxy(settings) if settings.oauth_url else None
     client = httpx2.AsyncClient(
         base_url=str(settings.airflow_url),
         timeout=settings.timeout_seconds,
-        auth=AirflowAuth(),
+        auth=DelegatedAirflowAuth(settings, proxy, verify) if proxy else AirflowAuth(),
+        verify=verify,
         event_hooks={"request": [validate_airflow_request], "response": [check_airflow_response]},
         transport=transport,
         follow_redirects=False,
@@ -149,14 +161,20 @@ def create_server(
 
     @lifespan
     async def client_lifespan(server: FastMCP) -> AsyncIterator[dict[str, object]]:
-        async with client:
-            yield {}
+        try:
+            async with client:
+                yield {}
+        finally:
+            if proxy:
+                await proxy.close_obo_credentials()
 
     operation_counts: Counter[str] = Counter()
 
     def map_route(route: HTTPRoute, _: MCPType) -> MCPType:
         operation_id = route.operation_id
         if operation_id is None or operation_id not in settings.operations:
+            return MCPType.EXCLUDE
+        if proxy and route.method.upper() != "GET":
             return MCPType.EXCLUDE
         operation_counts[operation_id] += 1
         return MCPType.TOOL if operation_counts[operation_id] == 1 else MCPType.EXCLUDE
@@ -165,6 +183,7 @@ def create_server(
         openapi_spec=spec,
         client=client,
         name="Airflow",
+        auth=proxy,
         route_map_fn=map_route,
         mcp_component_fn=customize_tool,
         forward_client_headers=False,
@@ -191,6 +210,6 @@ def main() -> None:
     app = create_server(settings).http_app(
         path="/mcp",
         stateless_http=True,
-        middleware=[Middleware(RequireBearer)],
+        middleware=[] if settings.oauth_url else [Middleware(RequireBearer)],
     )
     uvicorn.run(app, host=settings.host, port=settings.port)
