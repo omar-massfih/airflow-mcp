@@ -8,7 +8,7 @@ The default tools are read-only and cover DAGs, DAG runs, tasks, task instances
 (including mapped tasks), logs, import errors, health, and version. List limits
 are 1–100, with pagination and upstream filters available.
 
-Deployments can opt into writes by adding their operation IDs to
+Deployments using caller-provided Airflow tokens can opt into writes by adding their operation IDs to
 `AIRFLOW_MCP_OPERATIONS`, for example `trigger_dag_run`, `patch_dag`, or
 `post_clear_task_instances`. Clearing defaults to a dry run. Set `dry_run=false`
 to perform it. A specific run and `only_failed=true` are required, and past or
@@ -74,6 +74,34 @@ and caller cookies are not forwarded. The server does not retry writes. Missing
 bearer credentials receive HTTP 401 at `/mcp`; upstream authentication and permission
 failures are reported to the tool caller with their HTTP status. Use HTTPS when
 hosting remotely. `/healthz` reports process health without accessing Airflow.
+
+### Entra sign-in
+
+Set all of the following to enable FastMCP's OAuth proxy:
+
+| Environment variable | Value |
+| --- | --- |
+| `AIRFLOW_MCP_OAUTH_URL` | Public HTTPS origin, without the `/mcp` path |
+| `AIRFLOW_MCP_TENANT_ID` | Single Entra tenant ID |
+| `AIRFLOW_MCP_CLIENT_ID` | Confidential MCP application ID |
+| `AIRFLOW_MCP_CLIENT_SECRET` | Confidential MCP application secret |
+| `AIRFLOW_MCP_UPSTREAM_SCOPE` | Delegated scope exposed by the MCP app, e.g. `api://<mcp-app-id>/access` |
+| `AIRFLOW_MCP_AIRFLOW_SCOPE` | Delegated scope exposed by the Airflow API, e.g. `api://<airflow-api-app-id>/exchange` |
+
+Register `<public-origin>/auth/callback` as a Web redirect URI. Grant
+the MCP application delegated access to the Airflow API scope and configure
+both APIs to issue v2 access tokens. Airflow's token endpoint must validate
+the delegated access token and issue an Airflow JWT for the user.
+
+Add `<public-origin>/mcp` to an OAuth-capable MCP client. Client registration
+accepts loopback redirects. FastMCP stores OAuth state encrypted under
+`FASTMCP_HOME`. Mount a writable, pod-local directory there for a single
+replica. Pod replacement requires signing in again. OAuth mode only exposes GET
+operations from the configured allowlist.
+
+Set `AIRFLOW_MCP_AIRFLOW_CA_FILE` to a PEM CA bundle when the Airflow API uses a
+private CA. The CA is trusted for Airflow version discovery, token exchange and
+API tools. The Airflow URL hostname must match the certificate.
 
 ## Container and releases
 
